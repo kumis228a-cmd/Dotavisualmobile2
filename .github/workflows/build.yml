@@ -1,0 +1,558 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.5
+      - name: Install Android SDK
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - name: Generate Android project
+        run: |
+          mkdir -p app/src/main/java/com/example/dotaoverlay
+          mkdir -p app/src/main/res/layout
+
+          cat > settings.gradle << 'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "DotaOverlay"
+          include ':app'
+          EOF
+
+          cat > build.gradle << 'EOF'
+          plugins {
+              id 'com.android.application' version '8.2.2' apply false
+          }
+          EOF
+
+          cat > gradle.properties << 'EOF'
+          android.useAndroidX=false
+          org.gradle.jvmargs=-Xmx2048m
+          EOF
+
+          cat > app/build.gradle << 'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.example.dotaoverlay'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.example.dotaoverlay"
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <queries>
+                  <package android:name="com.dota2.mobile" />
+              </queries>
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@android:drawable/sym_def_app_icon"
+                  android:label="Dota Overlay"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".FloatingMenuService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="game_overlay" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/layout/activity_main.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical"
+              android:background="#121214"
+              android:padding="24dp"
+              android:gravity="center">
+
+              <TextView
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="Dota Visual Menu"
+                  android:textColor="#FFFFFF"
+                  android:textSize="20sp"
+                  android:textStyle="bold"
+                  android:layout_marginBottom="16dp"/>
+
+              <EditText
+                  android:id="@+id/etPackage"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:hint="Package name игры"
+                  android:textColorHint="#888888"
+                  android:textColor="#FFFFFF"
+                  android:text="com.dota2.mobile"
+                  android:singleLine="true"/>
+
+              <Button
+                  android:id="@+id/btnLaunchAndMenu"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="20dp"
+                  android:text="Запустить игру + открыть меню"/>
+
+              <Button
+                  android:id="@+id/btnOnlyMenu"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="10dp"
+                  android:text="Только показать меню поверх"/>
+
+              <Button
+                  android:id="@+id/btnStopMenu"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="10dp"
+                  android:text="Закрыть меню"/>
+          </LinearLayout>
+          EOF
+
+          cat > app/src/main/res/layout/floating_menu.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content">
+
+              <LinearLayout
+                  android:id="@+id/menuCard"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:orientation="horizontal"
+                  android:background="#F018181B"
+                  android:padding="8dp">
+
+                  <LinearLayout
+                      android:id="@+id/dragHandle"
+                      android:layout_width="120dp"
+                      android:layout_height="match_parent"
+                      android:orientation="vertical"
+                      android:background="#141417"
+                      android:padding="8dp">
+
+                      <TextView
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:text="MENU"
+                          android:textColor="#FFFFFF"
+                          android:textStyle="bold"
+                          android:background="#2A2A30"
+                          android:padding="6dp"
+                          android:gravity="center"/>
+
+                      <TextView
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:text="Player"
+                          android:textColor="#FFFFFF"
+                          android:background="#26262E"
+                          android:padding="8dp"
+                          android:layout_marginTop="10dp"/>
+
+                      <TextView
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:text="Visuals"
+                          android:textColor="#CCCCCC"
+                          android:padding="8dp"/>
+
+                      <TextView
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:text="Objects"
+                          android:textColor="#CCCCCC"
+                          android:padding="8dp"/>
+
+                      <TextView
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:text="Settings"
+                          android:textColor="#CCCCCC"
+                          android:padding="8dp"/>
+                  </LinearLayout>
+
+                  <ScrollView
+                      android:layout_width="250dp"
+                      android:layout_height="wrap_content"
+                      android:padding="10dp">
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:orientation="vertical">
+
+                          <Button
+                              android:id="@+id/btnCollapse"
+                              android:layout_width="wrap_content"
+                              android:layout_height="36dp"
+                              android:text="Свернуть"/>
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="General"
+                              android:textColor="#FFFFFF"
+                              android:textSize="15sp"/>
+
+                          <Switch
+                              android:id="@+id/swEnablePlayer"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="Enable Player"
+                              android:textColor="#DDDDDD"
+                              android:checked="true"/>
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="Value 1"
+                              android:textColor="#DDDDDD"
+                              android:layout_marginTop="8dp"/>
+
+                          <SeekBar
+                              android:id="@+id/sbAimbotValue"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:max="100"
+                              android:progress="70"/>
+
+                          <Switch
+                              android:id="@+id/swSmooth"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="Smooth"
+                              android:textColor="#DDDDDD"
+                              android:checked="true"/>
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="Value 2"
+                              android:textColor="#DDDDDD"
+                              android:layout_marginTop="8dp"/>
+
+                          <SeekBar
+                              android:id="@+id/sbSmoothValue"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:max="100"
+                              android:progress="30"/>
+
+                          <Button
+                              android:id="@+id/btnColor"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="10dp"
+                              android:text="Color Picker"/>
+
+                      </LinearLayout>
+                  </ScrollView>
+              </LinearLayout>
+
+              <Button
+                  android:id="@+id/btnBubble"
+                  android:layout_width="56dp"
+                  android:layout_height="56dp"
+                  android:text="D"
+                  android:visibility="gone"/>
+          </FrameLayout>
+          EOF
+
+          cat > app/src/main/java/com/example/dotaoverlay/MainActivity.java << 'EOF'
+          package com.example.dotaoverlay;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+              private EditText etPackage;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  setContentView(R.layout.activity_main);
+                  etPackage = findViewById(R.id.etPackage);
+
+                  Button btnLaunchAndMenu = findViewById(R.id.btnLaunchAndMenu);
+                  Button btnOnlyMenu = findViewById(R.id.btnOnlyMenu);
+                  Button btnStopMenu = findViewById(R.id.btnStopMenu);
+
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 101);
+                  }
+
+                  btnLaunchAndMenu.setOnClickListener(v -> {
+                      if (ensureOverlayPermission()) {
+                          startOverlayService();
+                          launchGame(etPackage.getText().toString().trim());
+                      }
+                  });
+
+                  btnOnlyMenu.setOnClickListener(v -> {
+                      if (ensureOverlayPermission()) {
+                          startOverlayService();
+                          moveTaskToBack(true);
+                      }
+                  });
+
+                  btnStopMenu.setOnClickListener(v ->
+                      stopService(new Intent(this, FloatingMenuService.class))
+                  );
+              }
+
+              private boolean ensureOverlayPermission() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "Разреши «Поверх других приложений»", Toast.LENGTH_LONG).show();
+                      Intent intent = new Intent(
+                          Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                          Uri.parse("package:" + getPackageName())
+                      );
+                      startActivity(intent);
+                      return false;
+                  }
+                  return true;
+              }
+
+              private void startOverlayService() {
+                  Intent intent = new Intent(this, FloatingMenuService.class);
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      startForegroundService(intent);
+                  } else {
+                      startService(intent);
+                  }
+              }
+
+              private void launchGame(String pkg) {
+                  if (pkg.isEmpty()) {
+                      Toast.makeText(this, "Введи package name игры", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  Intent launchIntent = getPackageManager().getLaunchIntentForPackage(pkg);
+                  if (launchIntent != null) {
+                      launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      startActivity(launchIntent);
+                  } else {
+                      Toast.makeText(this, "Игра не найдена: " + pkg, Toast.LENGTH_LONG).show();
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/dotaoverlay/FloatingMenuService.java << 'EOF'
+          package com.example.dotaoverlay;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.graphics.PixelFormat;
+          import android.os.Build;
+          import android.os.IBinder;
+          import android.view.Gravity;
+          import android.view.LayoutInflater;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.Button;
+          import android.widget.SeekBar;
+          import android.widget.Toast;
+
+          public class FloatingMenuService extends Service {
+              private WindowManager windowManager;
+              private View floatingView;
+              private WindowManager.LayoutParams params;
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  startForeground(1, buildNotification());
+
+                  windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+                  floatingView = LayoutInflater.from(this).inflate(R.layout.floating_menu, null);
+
+                  int type = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                      ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                      : WindowManager.LayoutParams.TYPE_PHONE;
+
+                  params = new WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      type,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                          | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  );
+                  params.gravity = Gravity.TOP | Gravity.START;
+                  params.x = 100;
+                  params.y = 150;
+
+                  windowManager.addView(floatingView, params);
+                  setupUi();
+              }
+
+              private Notification buildNotification() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationChannel ch = new NotificationChannel(
+                          "overlay_ch", "Overlay", NotificationManager.IMPORTANCE_LOW
+                      );
+                      getSystemService(NotificationManager.class).createNotificationChannel(ch);
+                      return new Notification.Builder(this, "overlay_ch")
+                          .setContentTitle("Dota Overlay активен")
+                          .setSmallIcon(android.R.drawable.ic_menu_compass)
+                          .setOngoing(true)
+                          .build();
+                  }
+                  return new Notification.Builder(this)
+                      .setContentTitle("Dota Overlay активен")
+                      .setSmallIcon(android.R.drawable.ic_menu_compass)
+                      .setOngoing(true)
+                      .build();
+              }
+
+              private void setupUi() {
+                  View menuCard = floatingView.findViewById(R.id.menuCard);
+                  View dragHandle = floatingView.findViewById(R.id.dragHandle);
+                  Button btnCollapse = floatingView.findViewById(R.id.btnCollapse);
+                  Button btnBubble = floatingView.findViewById(R.id.btnBubble);
+                  Button btnColor = floatingView.findViewById(R.id.btnColor);
+
+                  SeekBar sb1 = floatingView.findViewById(R.id.sbAimbotValue);
+                  SeekBar sb2 = floatingView.findViewById(R.id.sbSmoothValue);
+
+                  sb1.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar s, int p, boolean u) {}
+                      public void onStartTrackingTouch(SeekBar s) {}
+                      public void onStopTrackingTouch(SeekBar s) {}
+                  });
+
+                  sb2.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar s, int p, boolean u) {}
+                      public void onStartTrackingTouch(SeekBar s) {}
+                      public void onStopTrackingTouch(SeekBar s) {}
+                  });
+
+                  btnCollapse.setOnClickListener(v -> {
+                      menuCard.setVisibility(View.GONE);
+                      btnBubble.setVisibility(View.VISIBLE);
+                  });
+
+                  btnBubble.setOnClickListener(v -> {
+                      btnBubble.setVisibility(View.GONE);
+                      menuCard.setVisibility(View.VISIBLE);
+                  });
+
+                  btnColor.setOnClickListener(v ->
+                      Toast.makeText(this, "Выбор цвета (заглушка)", Toast.LENGTH_SHORT).show()
+                  );
+
+                  dragHandle.setOnTouchListener(new View.OnTouchListener() {
+                      private int initialX, initialY;
+                      private float initialTouchX, initialTouchY;
+
+                      @Override
+                      public boolean onTouch(View v, MotionEvent event) {
+                          switch (event.getAction()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  initialX = params.x;
+                                  initialY = params.y;
+                                  initialTouchX = event.getRawX();
+                                  initialTouchY = event.getRawY();
+                                  return true;
+                              case MotionEvent.ACTION_MOVE:
+                                  params.x = initialX + (int) (event.getRawX() - initialTouchX);
+                                  params.y = initialY + (int) (event.getRawY() - initialTouchY);
+                                  windowManager.updateViewLayout(floatingView, params);
+                                  return true;
+                          }
+                          return false;
+                      }
+                  });
+              }
+
+              @Override
+              public void onDestroy() {
+                  super.onDestroy();
+                  if (floatingView != null) {
+                      windowManager.removeView(floatingView);
+                  }
+              }
+          }
+          EOF
+      - name: Build APK
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DotaOverlay-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
